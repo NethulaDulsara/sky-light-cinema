@@ -25,7 +25,7 @@ export const POSTER_PLACEHOLDER =
 // Resolve a movie's poster URL. Uploaded files are served from the API host.
 export const getPosterUrl = image => {
   if (!image) return POSTER_PLACEHOLDER;
-  if (image.startsWith('/uploads')) return `http://localhost:8080${encodeURI(image)}`;
+  if (image.startsWith('/uploads')) return encodeURI(image);
   return encodeURI(image);
 };
 

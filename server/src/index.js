@@ -1,12 +1,9 @@
 const express = require('express');
 const path = require('path');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 
-if (process.env.NODE_ENV !== 'production') {
-  require('dotenv').config({ path: path.join(__dirname, '../.env') });
-} else {
-  // Also load server/.env if present on cPanel / Namecheap Shared Hosting
-  require('dotenv').config({ path: path.join(__dirname, '../.env') });
-}
+require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 require('./db/supabase');
 
@@ -24,7 +21,18 @@ const notifyRouter = require('./routes/notify');
 
 const app = express();
 app.disable('x-powered-by');
+// Required behind Namecheap/cPanel reverse proxy so rate limiting sees real client IPs.
+app.set('trust proxy', 1);
+
 const port = process.env.PORT || 8080;
+
+// Security headers (CSP disabled so PayHere checkout, trailers & Supabase Storage images load cleanly).
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+  })
+);
 
 // Serve static files from the React app
 app.use(express.static(path.join(__dirname, '../../client/build')));
@@ -35,24 +43,41 @@ app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 const allowedOrigin = process.env.CLIENT_URL || '*';
 
 app.use(function(req, res, next) {
-  // Website you wish to allow to connect
   res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-
-  // Request methods you wish to allow
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
-
-  // Request headers you wish to allow
   res.setHeader(
     'Access-Control-Allow-Headers',
     'Access-Control-Allow-Headers, Origin,Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, Access-Control-Request-Headers,X-Access-Token,XKey,Authorization'
   );
-
-  //  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
-
-  // Pass to next layer of middleware
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
-app.use(express.json());
+
+// JSON body parser + URL-encoded parser (required for PayHere server-to-server notify webhooks).
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+// Rate limiters for auth & booking endpoints to prevent brute-force and seat-lock spam.
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts. Please try again shortly.' },
+});
+
+const bookingLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many booking requests. Please slow down and try again.' },
+});
+
+app.use('/users/login', authLimiter);
+app.use('/seatlocks', bookingLimiter);
+app.use('/reservations', bookingLimiter);
+
 app.use(userRouter);
 app.use(movieRouter);
 app.use(cinemaRouter);
@@ -64,8 +89,6 @@ app.use(seatlocksRouter);
 app.use(analyticsRouter);
 app.use(notifyRouter);
 
-// app.get('/api/test', (req, res) => res.send('Hello World'))
-
 // The "catchall" handler: for any request that doesn't
 // match one above, send back React's index.html file.
 app.get('/*', (req, res) => {
@@ -74,4 +97,5 @@ app.get('/*', (req, res) => {
     if (err) res.status(404).end();
   });
 });
+
 app.listen(port, () => console.log(`app is running in PORT: ${port}`));

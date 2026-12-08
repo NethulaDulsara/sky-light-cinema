@@ -19,9 +19,9 @@ const createMailOptions = (data) => {
                 <br/>
               `;
   return {
-    from: 'geosimos91@gmail.com',
+    from: process.env.GMAIL_USER || 'no-reply@skylightcinema.com',
     to,
-    subject: 'Cinema + Invitation',
+    subject: 'Sky Light Cinema Invitation',
     html: htmlContent,
   };
 };

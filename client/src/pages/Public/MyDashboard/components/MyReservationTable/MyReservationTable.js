@@ -1,4 +1,5 @@
 import React, { Component } from 'react';
+import { Link } from 'react-router-dom';
 import PropTypes from 'prop-types';
 import classNames from 'classnames';
 import { withStyles } from '@material-ui/core';
@@ -126,17 +127,31 @@ class ReservationsTable extends Component {
                       />
                     </TableCell>
                     <TableCell className={classes.tableCell}>
-                      {this.canCancel(reservation) ? (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="secondary"
-                          onClick={() => onCancel && onCancel(reservation)}>
-                          Cancel
-                        </Button>
-                      ) : (
-                        <span style={{ opacity: 0.5 }}>—</span>
-                      )}
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        {reservation.paymentStatus === 'paid' && (
+                          <Button
+                            size="small"
+                            variant="contained"
+                            color="primary"
+                            component={Link}
+                            to={`/ticket/${reservation._id}`}>
+                            E-Ticket
+                          </Button>
+                        )}
+                        {this.canCancel(reservation) ? (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="secondary"
+                            onClick={() => onCancel && onCancel(reservation)}>
+                            Cancel
+                          </Button>
+                        ) : (
+                          reservation.paymentStatus !== 'paid' && (
+                            <span style={{ opacity: 0.5 }}>—</span>
+                          )
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

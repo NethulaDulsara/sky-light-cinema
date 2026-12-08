@@ -198,7 +198,7 @@ const useStyles = makeStyles(theme => ({
 }));
 
 const resolveImg = img =>
-  img && img.startsWith('/uploads') ? `http://localhost:8080${img}` : img;
+  img && img.startsWith('/uploads') ? img : img;
 
 const initials = name =>
   name

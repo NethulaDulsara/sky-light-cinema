@@ -122,7 +122,7 @@ function MovieCard(props) {
   const getImageUrl = (image) => {
     let url = '';
     if (image && image.startsWith('/uploads')) {
-      url = `http://localhost:8080${image}`;
+      url = image;
     } else if (image) {
       url = image;
     } else {

@@ -19,10 +19,13 @@ router.post('/users', async (req, res) => {
   }
 });
 
-router.post('/users/photo/:id', upload('users').single('file'), async (req, res, next) => {
+router.post('/users/photo/:id', auth.simple, upload('users').single('file'), async (req, res, next) => {
   const { file } = req;
   const userId = req.params.id;
   try {
+    if (String(req.user._id) !== String(userId) && req.user.role !== 'superadmin') {
+      return res.status(403).send({ error: 'Not authorized to update this profile photo.' });
+    }
     if (!file) {
       const error = new Error('Please upload a file');
       error.httpStatusCode = 400;
