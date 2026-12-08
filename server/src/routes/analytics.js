@@ -10,9 +10,9 @@ const router = new express.Router();
 router.get('/analytics', auth.enhance, async (req, res) => {
   try {
     const [paid, movies, cinemas] = await Promise.all([
-      Reservation.find({ paymentStatus: 'paid' }),
-      Movie.find({}).select('title'),
-      Cinema.find({}).select('seatsAvailable seats'),
+      Reservation.findPaid(),
+      Movie.findAll(),
+      Cinema.findAll(),
     ]);
 
     const movieTitle = {};
@@ -56,7 +56,10 @@ router.get('/analytics', auth.enhance, async (req, res) => {
       day.setDate(day.getDate() - i);
       const next = new Date(day);
       next.setDate(next.getDate() + 1);
-      const dayRes = paid.filter(r => r.createdAt >= day && r.createdAt < next);
+      const dayRes = paid.filter(r => {
+        const created = new Date(r.createdAt);
+        return created >= day && created < next;
+      });
       series.push({
         date: day.toISOString().slice(0, 10),
         bookings: dayRes.length,
@@ -98,9 +101,9 @@ const csvCell = v => {
 router.get('/analytics/export', auth.enhance, async (req, res) => {
   try {
     const [reservations, movies, cinemas] = await Promise.all([
-      Reservation.find({}).sort({ createdAt: -1 }),
-      Movie.find({}).select('title'),
-      Cinema.find({}).select('name'),
+      Reservation.findAll({ sortDesc: true }),
+      Movie.findAll(),
+      Cinema.findAll(),
     ]);
 
     const movieTitle = {};

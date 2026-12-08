@@ -3,9 +3,12 @@ const path = require('path');
 
 if (process.env.NODE_ENV !== 'production') {
   require('dotenv').config({ path: path.join(__dirname, '../.env') });
+} else {
+  // Also load server/.env if present on cPanel / Namecheap Shared Hosting
+  require('dotenv').config({ path: path.join(__dirname, '../.env') });
 }
 
-require('./db/mongoose');
+require('./db/supabase');
 
 // Routes
 const userRouter = require('./routes/users');

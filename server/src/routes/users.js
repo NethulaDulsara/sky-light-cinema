@@ -1,5 +1,6 @@
 const express = require('express');
 const upload = require('../utils/multer');
+const { uploadToSupabase } = require('../utils/storage');
 const User = require('../models/user');
 const auth = require('../middlewares/auth');
 
@@ -8,19 +9,17 @@ const router = new express.Router();
 // Create a user
 router.post('/users', async (req, res) => {
   try {
-    const {role} = req.body;
+    const { role } = req.body;
     if (role) throw new Error('you cannot set role property.');
-    const user = new User(req.body);
-    await user.save();
-    const token = await user.generateAuthToken();
+    const user = await User.create(req.body);
+    const token = await User.generateAuthToken(user);
     res.status(201).send({ user, token });
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
 router.post('/users/photo/:id', upload('users').single('file'), async (req, res, next) => {
-  const url = `${req.protocol}://${req.get('host')}`;
   const { file } = req;
   const userId = req.params.id;
   try {
@@ -29,27 +28,25 @@ router.post('/users/photo/:id', upload('users').single('file'), async (req, res,
       error.httpStatusCode = 400;
       return next(error);
     }
-    const user = await User.findById(userId);
-    if (!user) return res.sendStatus(404);
-    user.imageurl = `${url}/${file.path}`;
-    await user.save();
-    res.send({ user, file });
+    const existing = await User.findById(userId);
+    if (!existing) return res.sendStatus(404);
+    const uploaded = await uploadToSupabase('users', file);
+    const user = await User.updateById(userId, { imageurl: uploaded.url });
+    res.send({ user, file: { filename: uploaded.path, path: uploaded.url } });
   } catch (e) {
     console.log(e);
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
-// Create a staff account (cashier) — superadmin only. The public POST /users
-// route forbids setting a role, so staff are provisioned here instead.
+// Create a staff account (cashier/admin) — superadmin only.
 router.post('/users/staff', auth.enhance, async (req, res) => {
   try {
     const { name, username, email, phone, password, role = 'cashier' } = req.body;
     if (!['cashier', 'admin'].includes(role)) {
       return res.status(400).send({ error: 'Staff role must be cashier or admin.' });
     }
-    const user = new User({ name, username, email, phone, password, role });
-    await user.save();
+    const user = await User.create({ name, username, email, phone, password, role });
     res.status(201).send({ user });
   } catch (e) {
     res.status(400).send({ error: e.message || 'Could not create staff account.' });
@@ -60,7 +57,7 @@ router.post('/users/staff', auth.enhance, async (req, res) => {
 router.post('/users/login', async (req, res) => {
   try {
     const user = await User.findByCredentials(req.body.username, req.body.password);
-    const token = await user.generateAuthToken();
+    const token = await User.generateAuthToken(user);
     res.send({ user, token });
   } catch (e) {
     res.status(400).send({
@@ -77,20 +74,19 @@ router.post('/users/login/facebook', async (req, res) => {
 
     const user = await User.findOne({ facebook: userID });
     if (!user) {
-      const newUser = new User({
+      const newUser = await User.create({
         name,
         username: nameArray.join('') + userID,
         email,
         facebook: userID,
       });
-      await newUser.save();
-      const token = await newUser.generateAuthToken();
+      const token = await User.generateAuthToken(newUser);
       return res.status(201).send({ user: newUser, token });
     }
-    const token = await user.generateAuthToken();
+    const token = await User.generateAuthToken(user);
     return res.send({ user, token });
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -102,44 +98,39 @@ router.post('/users/login/google', async (req, res) => {
 
     const user = await User.findOne({ google: googleId });
     if (!user) {
-      const newUser = new User({
+      const newUser = await User.create({
         name,
         username: nameArray.join('') + googleId,
         email,
         google: googleId,
       });
-      await newUser.save();
-      const token = await newUser.generateAuthToken();
+      const token = await User.generateAuthToken(newUser);
       return res.status(201).send({ user: newUser, token });
     }
-    const token = await user.generateAuthToken();
+    const token = await User.generateAuthToken(user);
     return res.send({ user, token });
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
 // Logout user
 router.post('/users/logout', auth.simple, async (req, res) => {
   try {
-    req.user.tokens = req.user.tokens.filter((token) => {
-      return token.token !== req.token;
-    });
-    await req.user.save();
+    await User.removeToken(req.user, req.token);
     res.send({});
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
 // Logout all
 router.post('/users/logoutAll', auth.enhance, async (req, res) => {
   try {
-    req.user.tokens = [];
-    await req.user.save();
+    await User.clearTokens(req.user);
     res.send();
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -150,10 +141,10 @@ router.get('/users', auth.enhance, async (req, res) => {
       error: 'Only the god can see all the users!',
     });
   try {
-    const users = await User.find({});
+    const users = await User.findAll();
     res.send(users);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -162,7 +153,7 @@ router.get('/users/me', auth.simple, async (req, res) => {
   try {
     res.send(req.user);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -172,9 +163,8 @@ router.get('/users/:id', auth.enhance, async (req, res) => {
     return res.status(400).send({
       error: 'Only the god can see the user!',
     });
-  const _id = req.params.id;
   try {
-    const user = await User.findById(_id);
+    const user = await User.findById(req.params.id);
     if (!user) return res.sendStatus(404);
     res.send(user);
   } catch (e) {
@@ -186,16 +176,14 @@ router.get('/users/:id', auth.enhance, async (req, res) => {
 router.patch('/users/me', auth.simple, async (req, res) => {
   const updates = Object.keys(req.body);
   const allowedUpdates = ['name', 'phone', 'username', 'email', 'password'];
-  const isValidOperation = updates.every((update) => allowedUpdates.includes(update));
+  const isValidOperation = updates.every(update => allowedUpdates.includes(update));
   if (!isValidOperation) return res.status(400).send({ error: 'Invalid updates!' });
 
   try {
-    const { user } = req;
-    updates.forEach((update) => (user[update] = req.body[update]));
-    await user.save();
+    const user = await User.updateById(req.user._id, req.body);
     res.send(user);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -205,22 +193,32 @@ router.patch('/users/:id', auth.enhance, async (req, res) => {
     return res.status(400).send({
       error: 'Only the god can update the user!',
     });
-  const _id = req.params.id;
 
   const updates = Object.keys(req.body);
   const allowedUpdates = ['name', 'phone', 'username', 'email', 'password', 'role'];
-  const isValidOperation = updates.every((update) => allowedUpdates.includes(update));
-
+  const isValidOperation = updates.every(update => allowedUpdates.includes(update));
   if (!isValidOperation) return res.status(400).send({ error: 'Invalid updates!' });
 
   try {
-    const user = await User.findById(_id);
+    const user = await User.updateById(req.params.id, req.body);
     if (!user) return res.sendStatus(404);
-    updates.forEach((update) => (user[update] = req.body[update]));
-    await user.save();
     res.send(user);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
+  }
+});
+
+// Delete own account (must come before DELETE /users/:id so 'me' isn't treated as :id)
+router.delete('/users/me', auth.simple, async (req, res) => {
+  if (req.user.role === 'superadmin')
+    return res.status(400).send({
+      error: 'The super admin account cannot be self-deleted.',
+    });
+  try {
+    await User.deleteById(req.user._id);
+    res.send(req.user);
+  } catch (e) {
+    res.sendStatus(400);
   }
 });
 
@@ -230,28 +228,11 @@ router.delete('/users/:id', auth.enhance, async (req, res) => {
     return res.status(400).send({
       error: 'Only the god can delete the user!',
     });
-  const _id = req.params.id;
 
   try {
-    const user = await User.findByIdAndDelete(_id);
+    const user = await User.deleteById(req.params.id);
     if (!user) return res.sendStatus(404);
-
     res.send({ message: 'User Deleted' });
-  } catch (e) {
-    res.sendStatus(400);
-  }
-});
-
-router.delete('/users/me', auth.simple, async (req, res) => {
-  // A super admin is the application owner and cannot delete their own account
-  // (it would orphan the system); any other user may delete their own account.
-  if (req.user.role === 'superadmin')
-    return res.status(400).send({
-      error: 'The super admin account cannot be self-deleted.',
-    });
-  try {
-    await req.user.remove();
-    res.send(req.user);
   } catch (e) {
     res.sendStatus(400);
   }

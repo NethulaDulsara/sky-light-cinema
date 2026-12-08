@@ -7,8 +7,7 @@ const { seatKey } = require('../utils/seats');
 const router = new express.Router();
 
 // Acquire short-lived holds on the given seats for a showtime. Rejects seats
-// that are already booked or held by another session. `sessionId` lets guests
-// hold seats without logging in.
+// that are already booked or held by another session.
 router.post('/seatlocks', async (req, res) => {
   try {
     const { showtimeId, seats = [], sessionId } = req.body;
@@ -16,27 +15,17 @@ router.post('/seatlocks', async (req, res) => {
       return res.status(400).send({ error: 'showtimeId, sessionId and seats are required.' });
     }
 
-    const now = new Date();
-
     // Seats already confirmed/pending via reservations.
-    const reservations = await Reservation.find({
-      showtimeId,
-      $or: [
-        { paymentStatus: 'paid' },
-        { paymentStatus: 'pending', holdExpiresAt: { $gt: now } },
-      ],
-    }).select('seats');
+    const reservations = await Reservation.findActiveForShowtime(showtimeId);
     const bookedKeys = new Set();
     reservations.forEach(r =>
       (Array.isArray(r.seats) ? r.seats : []).forEach(s => bookedKeys.add(seatKey(s)))
     );
 
     // Seats held by OTHER sessions.
-    const otherLocks = await SeatLock.find({
-      showtimeId,
-      sessionId: { $ne: sessionId },
-      expiresAt: { $gt: now },
-    }).select('seat');
+    const otherLocks = await SeatLock.findActiveByShowtime(showtimeId, {
+      excludeSessionId: sessionId,
+    });
     const heldKeys = new Set(otherLocks.map(l => l.seat));
 
     const requested = seats.map(seatKey);
@@ -47,16 +36,18 @@ router.post('/seatlocks', async (req, res) => {
 
     const expiresAt = new Date(Date.now() + SEAT_HOLD_MINUTES * 60 * 1000);
 
-    // Release this session's previous holds for the showtime, then set new ones.
-    await SeatLock.deleteMany({ showtimeId, sessionId });
+    // Clear any expired locks on requested seats + this session's previous holds,
+    // then insert the new holds atomically.
+    await SeatLock.clearExpiredForShowtime(showtimeId, requested);
+    await SeatLock.deleteByShowtimeAndSession({ showtimeId, sessionId });
     await SeatLock.insertMany(
       requested.map(seat => ({ showtimeId, seat, sessionId, expiresAt }))
     );
 
     res.status(201).send({ expiresAt, seats: requested });
   } catch (e) {
-    // Duplicate key => a concurrent session grabbed a seat first.
-    if (e.code === 11000) {
+    // PostgreSQL unique_violation => a concurrent session grabbed a seat first.
+    if (e.code === '23505') {
       return res.status(409).send({ error: 'Some seats were just taken.' });
     }
     res.status(400).send({ error: e.message });
@@ -68,10 +59,7 @@ router.delete('/seatlocks', async (req, res) => {
   try {
     const { showtimeId, sessionId } = req.body;
     if (!sessionId) return res.status(400).send({ error: 'sessionId required' });
-    await SeatLock.deleteMany({
-      ...(showtimeId ? { showtimeId } : {}),
-      sessionId,
-    });
+    await SeatLock.deleteByShowtimeAndSession({ showtimeId, sessionId });
     res.send({ released: true });
   } catch (e) {
     res.status(400).send({ error: e.message });

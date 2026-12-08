@@ -7,7 +7,6 @@ const router = new express.Router();
 const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Public: sign up to be notified when an upcoming movie's tickets open.
-// Login is optional; a logged-in user is linked via userId.
 router.post('/notify', auth.optional, async (req, res) => {
   try {
     const { movieId } = req.body;
@@ -18,17 +17,11 @@ router.post('/notify', auth.optional, async (req, res) => {
     if (!emailRe.test(email))
       return res.status(400).send({ error: 'A valid email is required' });
 
-    const doc = await NotifyRequest.findOneAndUpdate(
-      { movieId, email },
-      {
-        $setOnInsert: {
-          movieId,
-          email,
-          userId: req.user ? req.user._id : undefined,
-        },
-      },
-      { new: true, upsert: true, setDefaultsOnInsert: true }
-    );
+    const doc = await NotifyRequest.upsert({
+      movieId,
+      email,
+      userId: req.user ? req.user._id : undefined,
+    });
     res.status(201).send(doc);
   } catch (e) {
     res.status(400).send({ error: e.message });
@@ -38,11 +31,7 @@ router.post('/notify', auth.optional, async (req, res) => {
 // The logged-in user's watchlist (populated with the movie).
 router.get('/notify/mine', auth.simple, async (req, res) => {
   try {
-    const list = await NotifyRequest.find({
-      $or: [{ userId: req.user._id }, { email: req.user.email }],
-    })
-      .populate('movieId')
-      .sort({ createdAt: -1 });
+    const list = await NotifyRequest.findMine(req.user._id, req.user.email);
     res.send(list);
   } catch (e) {
     res.status(400).send({ error: e.message });
@@ -55,22 +44,20 @@ router.delete('/notify/:id', auth.simple, async (req, res) => {
     const entry = await NotifyRequest.findById(req.params.id);
     if (!entry) return res.sendStatus(404);
     const isOwner =
-      (entry.userId && entry.userId.equals(req.user._id)) ||
+      (entry.userId && String(entry.userId) === String(req.user._id)) ||
       entry.email === req.user.email;
     if (!isOwner) return res.sendStatus(403);
-    await entry.deleteOne();
+    await NotifyRequest.deleteById(entry._id);
     res.send({ success: true });
   } catch (e) {
     res.status(400).send({ error: e.message });
   }
 });
 
-// Admin: all notify requests, grouped by movie with counts & emails.
+// Admin: all notify requests, populated with movies.
 router.get('/notify', auth.enhance, async (req, res) => {
   try {
-    const list = await NotifyRequest.find()
-      .populate('movieId')
-      .sort({ createdAt: -1 });
+    const list = await NotifyRequest.findAllPopulated();
     res.send(list);
   } catch (e) {
     res.status(400).send({ error: e.message });

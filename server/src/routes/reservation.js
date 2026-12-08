@@ -22,19 +22,9 @@ const {
 const router = new express.Router();
 
 // Collect seats that are unavailable for a showtime (paid, or pending with an
-// unexpired hold), optionally excluding one reservation (e.g. when re-checking
-// the reservation being created). Returns a Set of "row-col" keys.
+// unexpired hold). Returns a Set of "row-col" keys.
 const getTakenSeatKeys = async (showtimeId, excludeId) => {
-  const now = new Date();
-  const query = {
-    showtimeId,
-    $or: [
-      { paymentStatus: 'paid' },
-      { paymentStatus: 'pending', holdExpiresAt: { $gt: now } },
-    ],
-  };
-  if (excludeId) query._id = { $ne: excludeId };
-  const reservations = await Reservation.find(query).select('seats');
+  const reservations = await Reservation.findActiveForShowtime(showtimeId, excludeId);
   const keys = new Set();
   reservations.forEach(r =>
     (Array.isArray(r.seats) ? r.seats : []).forEach(s => keys.add(seatKey(s)))
@@ -43,20 +33,13 @@ const getTakenSeatKeys = async (showtimeId, excludeId) => {
 };
 
 // Atomic seat claim shared by the online and counter (POS) flows. Inserts one
-// SeatLock per seat tagged `res:<reservationId>`; the unique index on
-// {showtimeId, seat} means two simultaneous bookings for the same seat cannot
-// both succeed — exactly one insert wins, the other gets a duplicate-key error.
-// This is the hard double-booking guard. Returns true on success, false if a
-// concurrent booking claimed one of the seats first.
+// SeatLock per seat tagged `res:<reservationId>`; the PostgreSQL UNIQUE
+// constraint on (showtime_id, seat) ensures two simultaneous bookings cannot
+// both claim the same seat.
 const claimSeats = async ({ showtimeId, seats, reservationId, expiresAt, sessionId }) => {
   if (!showtimeId) return true;
   const seatKeys = seats.map(seatKey);
-  const now = new Date();
-  // Clear expired holds and this browser session's own holds on these seats so
-  // they don't block our own claim.
-  const clearOr = [{ expiresAt: { $lte: now } }];
-  if (sessionId) clearOr.push({ sessionId });
-  await SeatLock.deleteMany({ showtimeId, seat: { $in: seatKeys }, $or: clearOr });
+  await SeatLock.clearExpiredOrSession({ showtimeId, seats: seatKeys, sessionId });
 
   try {
     await SeatLock.insertMany(
@@ -65,23 +48,21 @@ const claimSeats = async ({ showtimeId, seats, reservationId, expiresAt, session
         seat,
         sessionId: `res:${reservationId}`,
         expiresAt,
-      })),
-      { ordered: true }
+      }))
     );
     return true;
   } catch (e) {
     // A concurrent booking claimed one of these seats first.
-    await SeatLock.deleteMany({ sessionId: `res:${reservationId}` });
+    await SeatLock.deleteBySession(`res:${reservationId}`);
     return false;
   }
 };
 
-// True if any requested seat has been frozen by an admin (hall-level or
-// per-showtime), so it must not be bookable through any channel.
+// True if any requested seat has been frozen by an admin (hall-level or per-showtime).
 const hitsFrozenSeat = async ({ cinemaId, showtimeId, seats }) => {
   const [cin, show] = await Promise.all([
-    cinemaId ? Cinema.findById(cinemaId).select('frozenSeats') : null,
-    showtimeId ? Showtime.findById(showtimeId).select('frozenSeats') : null,
+    cinemaId ? Cinema.findById(cinemaId) : null,
+    showtimeId ? Showtime.findById(showtimeId) : null,
   ]);
   const frozen = new Set([
     ...((cin && cin.frozenSeats) || []),
@@ -130,14 +111,12 @@ router.post('/reservations', async (req, res) => {
       return res.status(400).send({ error: 'No seats selected.' });
     }
 
-    // Reject any seat an admin has frozen (hall-level + per-showtime).
     if (await hitsFrozenSeat({ cinemaId, showtimeId, seats })) {
       return res
         .status(409)
         .send({ error: 'One or more selected seats are unavailable. Please pick again.' });
     }
 
-    // Friendly pre-check: reject if any requested seat is already reserved.
     if (showtimeId) {
       const taken = await getTakenSeatKeys(showtimeId);
       const clash = findSeatConflict(taken, seats);
@@ -148,7 +127,6 @@ router.post('/reservations', async (req, res) => {
       }
     }
 
-    // Authoritative server-side pricing (ignore any client-supplied amounts).
     const price = await quoteFor({
       cinemaId,
       seatCount: seats.length,
@@ -158,34 +136,14 @@ router.post('/reservations', async (req, res) => {
     });
 
     const holdExpiresAt = new Date(Date.now() + SEAT_HOLD_MINUTES * 60 * 1000);
+    const reservationId = Reservation.newId();
 
-    const reservation = new Reservation({
-      date,
-      startAt,
-      seats,
-      format: format || '2D',
-      movieId: req.body.movieId,
-      cinemaId,
-      showtimeId,
-      ticketPrice: price.perSeat,
-      subtotal: price.subtotal,
-      convenienceFee: price.convenienceFee,
-      vat: price.vat,
-      total: price.total,
-      userId: req.body.userId || undefined,
-      username: req.body.username || 'Guest',
-      email: req.body.email,
-      phone: req.body.phone || '0000000000',
-      paymentStatus: 'pending',
-      holdExpiresAt,
-    });
-
-    // Atomic seat claim — the hard double-booking guard (see claimSeats).
+    // Atomic seat claim — the hard double-booking guard.
     if (showtimeId) {
       const claimed = await claimSeats({
         showtimeId,
         seats,
-        reservationId: reservation._id,
+        reservationId,
         expiresAt: holdExpiresAt,
         sessionId,
       });
@@ -196,10 +154,31 @@ router.post('/reservations', async (req, res) => {
       }
     }
 
+    let reservation;
     try {
-      await reservation.save();
+      reservation = await Reservation.create({
+        _id: reservationId,
+        date,
+        startAt,
+        seats,
+        format: format || '2D',
+        movieId: req.body.movieId,
+        cinemaId,
+        showtimeId,
+        ticketPrice: price.perSeat,
+        subtotal: price.subtotal,
+        convenienceFee: price.convenienceFee,
+        vat: price.vat,
+        total: price.total,
+        userId: req.body.userId || undefined,
+        username: req.body.username || 'Guest',
+        email: req.body.email,
+        phone: req.body.phone || '0000000000',
+        paymentStatus: 'pending',
+        holdExpiresAt,
+      });
     } catch (e) {
-      await SeatLock.deleteMany({ sessionId: `res:${reservation._id}` });
+      await SeatLock.deleteBySession(`res:${reservationId}`);
       throw e;
     }
 
@@ -237,29 +216,23 @@ router.post('/reservations/payhere/hash', async (req, res) => {
 });
 
 // Mark a reservation paid exactly once: confirm seats + decrement availability.
-const confirmPaid = async (reservation, paymentId) => {
+const confirmPaid = async (reservation, paymentId, extraUpdates = {}) => {
   if (reservation.paymentStatus === 'paid') return reservation;
-  reservation.paymentStatus = 'paid';
-  reservation.holdExpiresAt = undefined;
-  if (paymentId) reservation.paymentId = paymentId;
-  await reservation.save();
 
-  // Decrement cinema availability and clear any seat holds for these seats.
-  const cinema = await Cinema.findById(reservation.cinemaId);
-  if (cinema && typeof cinema.seatsAvailable === 'number') {
-    cinema.seatsAvailable = Math.max(0, cinema.seatsAvailable - reservation.seats.length);
-    await cinema.save();
-  }
-  // Keep the seat claim alive (it now represents a confirmed booking) by pushing
-  // its expiry far into the future, instead of releasing it.
+  const updated = await Reservation.updateById(reservation._id, {
+    ...extraUpdates,
+    paymentStatus: 'paid',
+    holdExpiresAt: null,
+    ...(paymentId ? { paymentId } : {}),
+  });
+
+  await Cinema.adjustSeatsAvailable(reservation.cinemaId, -reservation.seats.length);
+
   if (reservation.showtimeId) {
     const far = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-    await SeatLock.updateMany(
-      { sessionId: `res:${reservation._id}` },
-      { $set: { expiresAt: far } }
-    );
+    await SeatLock.extendExpiryBySession(`res:${reservation._id}`, far);
   }
-  return reservation;
+  return updated;
 };
 
 // --- PayHere: server-to-server notify webhook --------------------------------
@@ -284,22 +257,19 @@ router.post('/reservations/payhere/notify', async (req, res) => {
     const reservation = await Reservation.findById(order_id);
     if (!reservation) return res.status(404).send();
 
-    // PayHere status codes: 2 paid, 0 pending, -1 cancelled, -2 failed, -3 chargedback
     switch (String(status_code)) {
       case '2':
         await confirmPaid(reservation, req.body.payment_id);
         break;
       case '-1':
-        reservation.paymentStatus = 'cancelled';
-        await reservation.save();
+        await Reservation.updateById(reservation._id, { paymentStatus: 'cancelled' });
         break;
       case '-2':
       case '-3':
-        reservation.paymentStatus = 'failed';
-        await reservation.save();
+        await Reservation.updateById(reservation._id, { paymentStatus: 'failed' });
         break;
       default:
-        break; // 0 / pending — leave as pending
+        break;
     }
     res.status(200).send();
   } catch (e) {
@@ -309,14 +279,12 @@ router.post('/reservations/payhere/notify', async (req, res) => {
 });
 
 // --- Client-side verification fallback ---------------------------------------
-// PayHere cannot reach a localhost notify_url, so the client calls this from the
-// onCompleted callback. In the sandbox we trust completion and confirm payment.
 router.post('/reservations/:id/verify', async (req, res) => {
   try {
-    const reservation = await Reservation.findById(req.params.id);
+    let reservation = await Reservation.findById(req.params.id);
     if (!reservation) return res.sendStatus(404);
     if (reservation.paymentStatus === 'pending') {
-      await confirmPaid(reservation, req.body.paymentId);
+      reservation = await confirmPaid(reservation, req.body.paymentId);
     }
     res.send(reservation);
   } catch (e) {
@@ -337,29 +305,22 @@ router.post('/reservations/:id/cancel', async (req, res) => {
     const refundEligible = isRefundEligible(reservation.date, settings.refundWindowHours);
 
     const wasPaid = reservation.paymentStatus === 'paid';
-    if (wasPaid && refundEligible) {
-      reservation.paymentStatus = 'refunded';
-    } else {
-      reservation.paymentStatus = 'cancelled';
-    }
-    reservation.holdExpiresAt = undefined;
-    await reservation.save();
+    const nextStatus = wasPaid && refundEligible ? 'refunded' : 'cancelled';
 
-    // Restore cinema availability only if seats had been confirmed (paid).
+    const updated = await Reservation.updateById(reservation._id, {
+      paymentStatus: nextStatus,
+      holdExpiresAt: null,
+    });
+
     if (wasPaid) {
-      const cinema = await Cinema.findById(reservation.cinemaId);
-      if (cinema && typeof cinema.seatsAvailable === 'number') {
-        cinema.seatsAvailable += reservation.seats.length;
-        await cinema.save();
-      }
+      await Cinema.adjustSeatsAvailable(reservation.cinemaId, reservation.seats.length);
     }
-    // Release the seat claim so the seats become available again.
     if (reservation.showtimeId) {
-      await SeatLock.deleteMany({ sessionId: `res:${reservation._id}` });
+      await SeatLock.deleteBySession(`res:${reservation._id}`);
     }
 
     res.send({
-      reservation,
+      reservation: updated,
       refunded: wasPaid && refundEligible,
       message:
         wasPaid && refundEligible
@@ -377,14 +338,6 @@ router.post('/reservations/:id/cancel', async (req, res) => {
 // Box office (POS) — counter sales processed by cashier/admin staff
 // =============================================================================
 
-// Shared counter-sale creation used by both the pay-now and the hold (park)
-// flows. Runs the SAME frozen guard, taken-seat check, authoritative pricing and
-// atomic double-booking guard as the online route — a cashier cannot oversell a
-// seat sold online, and vice versa, because both channels compete for the same
-// SeatLock unique index. `paid: true` settles immediately (seats claimed for
-// good, availability decremented); `paid: false` parks the order as a pending
-// hold whose seats expire after POS_HOLD_MINUTES. Returns { reservation } on
-// success or { error, code } on failure.
 const buildCounterSale = async (req, { paid }) => {
   const {
     showtimeId,
@@ -417,38 +370,17 @@ const buildCounterSale = async (req, { paid }) => {
 
   const price = await quoteFor({ cinemaId, seatCount: seats.length, format, date, startAt });
 
-  // Paid sales claim seats for good; parked holds expire after POS_HOLD_MINUTES.
   const expiresAt = paid
     ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
     : new Date(Date.now() + POS_HOLD_MINUTES * 60 * 1000);
 
-  const reservation = new Reservation({
-    date,
-    startAt,
-    seats,
-    format: format || '2D',
-    movieId,
-    cinemaId,
-    showtimeId,
-    ticketPrice: price.perSeat,
-    subtotal: price.subtotal,
-    convenienceFee: price.convenienceFee,
-    vat: price.vat,
-    total: price.total,
-    username: (customerName && customerName.trim()) || 'Walk-in Customer',
-    phone: (customerPhone && customerPhone.trim()) || '0000000000',
-    paymentStatus: paid ? 'paid' : 'pending',
-    channel: 'counter',
-    paymentMethod: paid ? paymentMethod : paymentMethod || 'cash',
-    cashierId: req.user._id,
-    holdExpiresAt: paid ? undefined : expiresAt,
-  });
+  const reservationId = Reservation.newId();
 
   if (showtimeId) {
     const claimed = await claimSeats({
       showtimeId,
       seats,
-      reservationId: reservation._id,
+      reservationId,
       expiresAt,
     });
     if (!claimed) {
@@ -456,19 +388,37 @@ const buildCounterSale = async (req, { paid }) => {
     }
   }
 
+  let reservation;
   try {
-    await reservation.save();
+    reservation = await Reservation.create({
+      _id: reservationId,
+      date,
+      startAt,
+      seats,
+      format: format || '2D',
+      movieId,
+      cinemaId,
+      showtimeId,
+      ticketPrice: price.perSeat,
+      subtotal: price.subtotal,
+      convenienceFee: price.convenienceFee,
+      vat: price.vat,
+      total: price.total,
+      username: (customerName && customerName.trim()) || 'Walk-in Customer',
+      phone: (customerPhone && customerPhone.trim()) || '0000000000',
+      paymentStatus: paid ? 'paid' : 'pending',
+      channel: 'counter',
+      paymentMethod: paid ? paymentMethod : paymentMethod || 'cash',
+      cashierId: req.user._id,
+      holdExpiresAt: paid ? null : expiresAt,
+    });
   } catch (e) {
-    await SeatLock.deleteMany({ sessionId: `res:${reservation._id}` });
+    await SeatLock.deleteBySession(`res:${reservationId}`);
     return { error: e.message || 'Could not save sale.', code: 400 };
   }
 
   if (paid) {
-    const cinema = await Cinema.findById(cinemaId);
-    if (cinema && typeof cinema.seatsAvailable === 'number') {
-      cinema.seatsAvailable = Math.max(0, cinema.seatsAvailable - seats.length);
-      await cinema.save();
-    }
+    await Cinema.adjustSeatsAvailable(cinemaId, -seats.length);
   }
 
   return { reservation };
@@ -486,8 +436,7 @@ router.post('/pos/reservations', auth.staff, async (req, res) => {
   }
 });
 
-// Park an order: hold the seats (pending) without taking payment, so the cashier
-// can serve another customer and recall it later to settle.
+// Park an order: hold the seats (pending) without taking payment.
 router.post('/pos/reservations/hold', auth.staff, async (req, res) => {
   try {
     const result = await buildCounterSale(req, { paid: false });
@@ -501,16 +450,7 @@ router.post('/pos/reservations/hold', auth.staff, async (req, res) => {
 // Held (parked) counter orders still within their hold window — the recall list.
 router.get('/pos/reservations/held', auth.staff, async (req, res) => {
   try {
-    const now = new Date();
-    const held = await Reservation.find({
-      channel: 'counter',
-      paymentStatus: 'pending',
-      holdExpiresAt: { $gt: now },
-    })
-      .sort({ createdAt: -1 })
-      .populate('movieId', 'title')
-      .populate('cinemaId', 'name')
-      .populate('cashierId', 'name username');
+    const held = await Reservation.findHeldCounterOrders();
     res.send(held);
   } catch (e) {
     res.status(400).send({ error: e.message });
@@ -531,19 +471,18 @@ router.post('/pos/reservations/:id/settle', auth.staff, async (req, res) => {
     }
     if (reservation.paymentStatus === 'paid') {
       const QRCode = await generateQR(`${CLIENT_URL}/#/checkin/${reservation._id}`);
-      return res.send({ reservation, QRCode }); // idempotent
+      return res.send({ reservation, QRCode });
     }
     if (reservation.paymentStatus !== 'pending') {
       return res.status(400).send({ error: 'This order can no longer be settled.' });
     }
-    if (reservation.holdExpiresAt && reservation.holdExpiresAt <= new Date()) {
+    if (reservation.holdExpiresAt && new Date(reservation.holdExpiresAt) <= new Date()) {
       return res.status(409).send({ error: 'This hold has expired and its seats were released.' });
     }
 
-    reservation.paymentMethod = paymentMethod;
-    await confirmPaid(reservation); // sets paid, decrements availability, locks seats
-    const QRCode = await generateQR(`${CLIENT_URL}/#/checkin/${reservation._id}`);
-    res.send({ reservation, QRCode });
+    const updated = await confirmPaid(reservation, null, { paymentMethod });
+    const QRCode = await generateQR(`${CLIENT_URL}/#/checkin/${updated._id}`);
+    res.send({ reservation: updated, QRCode });
   } catch (e) {
     res.status(400).send({ error: e.message || 'Could not settle order.' });
   }
@@ -557,28 +496,23 @@ router.post('/pos/reservations/:id/void', auth.staff, async (req, res) => {
     if (reservation.channel !== 'counter' || reservation.paymentStatus !== 'pending') {
       return res.status(400).send({ error: 'Only a parked (held) order can be discarded.' });
     }
-    reservation.paymentStatus = 'cancelled';
-    reservation.holdExpiresAt = undefined;
-    await reservation.save();
+    const updated = await Reservation.updateById(reservation._id, {
+      paymentStatus: 'cancelled',
+      holdExpiresAt: null,
+    });
     if (reservation.showtimeId) {
-      await SeatLock.deleteMany({ sessionId: `res:${reservation._id}` });
+      await SeatLock.deleteBySession(`res:${reservation._id}`);
     }
-    res.send({ reservation });
+    res.send({ reservation: updated });
   } catch (e) {
     res.status(400).send({ error: e.message || 'Could not discard order.' });
   }
 });
 
 // All completed counter sales, newest first, for the POS bookings table.
-// Staff-only; the customer PII here is operational data the box office needs.
 router.get('/pos/reservations', auth.staff, async (req, res) => {
   try {
-    const reservations = await Reservation.find({ channel: 'counter', paymentStatus: 'paid' })
-      .sort({ createdAt: -1 })
-      .limit(500)
-      .populate('movieId', 'title')
-      .populate('cinemaId', 'name')
-      .populate('cashierId', 'name username');
+    const reservations = await Reservation.findPaidCounterOrders(500);
     res.send(reservations);
   } catch (e) {
     res.status(400).send({ error: e.message });
@@ -588,22 +522,30 @@ router.get('/pos/reservations', auth.staff, async (req, res) => {
 // --- Get all reservations (admin only) ---------------------------------------
 router.get('/reservations', auth.enhance, async (req, res) => {
   try {
-    const reservations = await Reservation.find({});
+    const reservations = await Reservation.findAll();
     res.send(reservations);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
 // --- Get the signed-in user's own reservations -------------------------------
 router.get('/reservations/mine', auth.simple, async (req, res) => {
   try {
-    const reservations = await Reservation.find({
-      $or: [{ userId: req.user._id }, { username: req.user.username }],
-    }).sort({ createdAt: -1 });
+    const reservations = await Reservation.findMine(req.user._id, req.user.username);
     res.send(reservations);
   } catch (e) {
     res.status(400).send({ error: e.message });
+  }
+});
+
+// --- User modeling: suggested seats (must precede /reservations/:id) ---------
+router.get('/reservations/usermodeling/:username', async (req, res) => {
+  try {
+    const suggestedSeats = await userModeling.reservationSeatsUserModeling(req.params.username);
+    res.send(suggestedSeats);
+  } catch (e) {
+    res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -613,20 +555,18 @@ router.get('/reservations/:id', async (req, res) => {
     const reservation = await Reservation.findById(req.params.id);
     return !reservation ? res.sendStatus(404) : res.send(reservation);
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
 // --- Check in a reservation (staff) ------------------------------------------
 router.patch('/reservations/:id/checkin', auth.simple, async (req, res) => {
   try {
-    const reservation = await Reservation.findById(req.params.id);
+    const reservation = await Reservation.updateById(req.params.id, { checkin: true });
     if (!reservation) return res.sendStatus(404);
-    reservation.checkin = true;
-    await reservation.save();
     return res.send(reservation);
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -648,35 +588,21 @@ router.patch('/reservations/:id', async (req, res) => {
   if (!isValidOperation) return res.status(400).send({ error: 'Invalid updates!' });
 
   try {
-    const reservation = await Reservation.findById(req.params.id);
+    const reservation = await Reservation.updateById(req.params.id, req.body);
     if (!reservation) return res.sendStatus(404);
-    updates.forEach(update => (reservation[update] = req.body[update]));
-    await reservation.save();
     return res.send(reservation);
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
 // --- Delete reservation (admin) ----------------------------------------------
 router.delete('/reservations/:id', auth.enhance, async (req, res) => {
   try {
-    const reservation = await Reservation.findByIdAndDelete(req.params.id);
+    const reservation = await Reservation.deleteById(req.params.id);
     return !reservation ? res.sendStatus(404) : res.send(reservation);
   } catch (e) {
     return res.sendStatus(400);
-  }
-});
-
-// --- User modeling: suggested seats ------------------------------------------
-router.get('/reservations/usermodeling/:username', async (req, res) => {
-  try {
-    const suggestedSeats = await userModeling.reservationSeatsUserModeling(
-      req.params.username
-    );
-    res.send(suggestedSeats);
-  } catch (e) {
-    res.status(400).send(e);
   }
 });
 

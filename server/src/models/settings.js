@@ -1,6 +1,4 @@
-const mongoose = require('mongoose');
-
-const { Schema } = mongoose;
+const { supabase, throwIfError } = require('../db/supabase');
 
 // Default Offers & Giveaways shown on the homepage carousel and the /offers page.
 const DEFAULT_OFFERS = [
@@ -50,65 +48,95 @@ const DEFAULT_OFFERS = [
   },
 ];
 
-// Application-wide, admin-editable settings. Stored as a single document.
-const settingsSchema = new Schema({
-  // Screen formats and their price multipliers (relative to the cinema base price)
-  formats: {
-    type: [
-      {
-        name: { type: String, required: true },
-        priceMultiplier: { type: Number, default: 1 },
-        enabled: { type: Boolean, default: true },
-      },
-    ],
-    default: [
-      { name: '2D', priceMultiplier: 1, enabled: true },
-      { name: '3D', priceMultiplier: 1.25, enabled: true },
-      { name: 'IMAX', priceMultiplier: 1.6, enabled: true },
-      { name: '4DX', priceMultiplier: 1.8, enabled: true },
-    ],
-  },
-  // Fees & taxes (as fractions, e.g. 0.02 = 2%)
-  convenienceFeeRate: { type: Number, default: 0.02 },
-  vatRate: { type: Number, default: 0.18 },
-  // Dynamic pricing surcharges (fractions)
-  weekendSurcharge: { type: Number, default: 0.15 },
-  peakSurcharge: { type: Number, default: 0.1 },
-  peakStartHour: { type: Number, default: 18 }, // 6pm
-  peakEndHour: { type: Number, default: 23 },
-  // Refund policy: full refund allowed if more than this many hours before showtime
-  refundWindowHours: { type: Number, default: 3 },
-  // Movies featured in the homepage hero slider (ordered). Empty = show all.
-  heroMovieIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Movie' }], default: [] },
-  // Offers & Giveaways shown on the homepage carousel and the /offers page.
-  offers: {
-    type: [
-      {
-        title: { type: String, required: true },
-        description: { type: String, default: '' },
-        badge: { type: String, default: '' },
-        image: { type: String, default: '' },
-        ctaLabel: { type: String, default: 'Explore More' },
-        ctaLink: { type: String, default: '/movie/category/nowShowing' },
-        enabled: { type: Boolean, default: true },
-      },
-    ],
-    default: () => DEFAULT_OFFERS,
-  },
-}, { timestamps: true });
+const DEFAULT_FORMATS = [
+  { name: '2D', priceMultiplier: 1, enabled: true },
+  { name: '3D', priceMultiplier: 1.25, enabled: true },
+  { name: 'IMAX', priceMultiplier: 1.6, enabled: true },
+  { name: '4DX', priceMultiplier: 1.8, enabled: true },
+];
 
-// Returns the single settings document, creating it with defaults if missing.
-settingsSchema.statics.getSingleton = async function() {
-  let doc = await this.findOne();
-  if (!doc) doc = await this.create({});
-  // Backfill offers for settings documents created before the field existed.
-  if (!doc.offers || doc.offers.length === 0) {
-    doc.offers = DEFAULT_OFFERS;
-    await doc.save();
-  }
-  return doc;
+const formatSettings = row => {
+  if (!row) return null;
+  return {
+    _id: String(row.id),
+    formats: Array.isArray(row.formats) && row.formats.length ? row.formats : DEFAULT_FORMATS,
+    convenienceFeeRate: Number(row.convenience_fee_rate),
+    vatRate: Number(row.vat_rate),
+    weekendSurcharge: Number(row.weekend_surcharge),
+    peakSurcharge: Number(row.peak_surcharge),
+    peakStartHour: Number(row.peak_start_hour),
+    peakEndHour: Number(row.peak_end_hour),
+    refundWindowHours: Number(row.refund_window_hours),
+    heroMovieIds: Array.isArray(row.hero_movie_ids) ? row.hero_movie_ids : [],
+    offers: Array.isArray(row.offers) && row.offers.length ? row.offers : DEFAULT_OFFERS,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 };
 
-const Settings = mongoose.model('Settings', settingsSchema);
+const Settings = {
+  async getSingleton() {
+    let { data, error } = await supabase
+      .from('settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
+    throwIfError(error);
+
+    if (!data) {
+      const inserted = await supabase
+        .from('settings')
+        .upsert(
+          {
+            id: 1,
+            formats: DEFAULT_FORMATS,
+            offers: DEFAULT_OFFERS,
+          },
+          { onConflict: 'id' }
+        )
+        .select()
+        .single();
+      throwIfError(inserted.error);
+      data = inserted.data;
+    } else if (!Array.isArray(data.offers) || data.offers.length === 0) {
+      const updated = await supabase
+        .from('settings')
+        .update({ offers: DEFAULT_OFFERS })
+        .eq('id', 1)
+        .select()
+        .single();
+      throwIfError(updated.error);
+      data = updated.data;
+    }
+
+    return formatSettings(data);
+  },
+
+  async updateSingleton(updates) {
+    // Ensure singleton row exists first.
+    await this.getSingleton();
+
+    const payload = {};
+    if (updates.formats !== undefined) payload.formats = updates.formats;
+    if (updates.convenienceFeeRate !== undefined) payload.convenience_fee_rate = Number(updates.convenienceFeeRate);
+    if (updates.vatRate !== undefined) payload.vat_rate = Number(updates.vatRate);
+    if (updates.weekendSurcharge !== undefined) payload.weekend_surcharge = Number(updates.weekendSurcharge);
+    if (updates.peakSurcharge !== undefined) payload.peak_surcharge = Number(updates.peakSurcharge);
+    if (updates.peakStartHour !== undefined) payload.peak_start_hour = Number(updates.peakStartHour);
+    if (updates.peakEndHour !== undefined) payload.peak_end_hour = Number(updates.peakEndHour);
+    if (updates.refundWindowHours !== undefined) payload.refund_window_hours = Number(updates.refundWindowHours);
+    if (updates.offers !== undefined) payload.offers = updates.offers;
+    if (updates.heroMovieIds !== undefined) payload.hero_movie_ids = updates.heroMovieIds;
+
+    const { data, error } = await supabase
+      .from('settings')
+      .update(payload)
+      .eq('id', 1)
+      .select()
+      .single();
+    throwIfError(error);
+    return formatSettings(data);
+  },
+};
 
 module.exports = Settings;

@@ -1,3 +1,18 @@
-GMAIL_USER = "user@gmail.com"
-GMAIL_PASSWORD = "password"
-MONGODB_URI = "mongodb://...."
+# Supabase (Required)
+SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
+SUPABASE_SERVICE_ROLE_KEY="YOUR_SUPABASE_SERVICE_ROLE_KEY"
+SUPABASE_STORAGE_BUCKET="uploads"
+
+# App / Auth
+NODE_ENV="production"
+PORT="8080"
+JWT_SECRET="replace-with-a-long-random-secret"
+CLIENT_URL="https://yourdomain.com"
+
+# Email (Gmail / SMTP)
+GMAIL_USER="user@gmail.com"
+GMAIL_PASSWORD="app-password"
+
+# PayHere (replace with live merchant credentials when ready)
+PAYHERE_MERCHANT_ID="1236984"
+PAYHERE_SECRET="your-payhere-secret"

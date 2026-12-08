@@ -7,7 +7,7 @@ const Cinema = require('../models/cinema');
 // @return a sorted cinema list
 const cinemaUserModeling = async (cinemas, username) => {
   try {
-    const userReservations = await Reservation.find({ username: username });
+    const userReservations = await Reservation.findByUsername(username);
 
     if (userReservations.length && cinemas && cinemas.length) {
       let cinemaResult = {};
@@ -51,10 +51,8 @@ const moviesUserModeling = async username => {
     cast: {},
   };
 
-  const userReservations = JSON.parse(
-    JSON.stringify(await Reservation.find({ username: username }))
-  );
-  const Allmovies = JSON.parse(JSON.stringify(await Movie.find({})));
+  const userReservations = await Reservation.findByUsername(username);
+  const Allmovies = await Movie.findAll();
 
   const moviesWatched = userReservations
     .map(reservation => {
@@ -184,10 +182,8 @@ const reservationSeatsUserModeling = async (username, newSeats) => {
       center: 0,
       back: 0,
     };
-    const cinemas = JSON.parse(JSON.stringify(await Cinema.find({})));
-    const userReservations = JSON.parse(
-      JSON.stringify(await Reservation.find({ username: username }))
-    );
+    const cinemas = await Cinema.findAll();
+    const userReservations = await Reservation.findByUsername(username);
 
     userReservations.forEach(reservation => {
       for (let cinema of cinemas) {

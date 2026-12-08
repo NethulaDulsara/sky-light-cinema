@@ -33,9 +33,7 @@ router.patch('/settings', auth.enhance, async (req, res) => {
   if (!isValid) return res.status(400).send({ error: 'Invalid updates!' });
 
   try {
-    const settings = await Settings.getSingleton();
-    updates.forEach(u => (settings[u] = req.body[u]));
-    await settings.save();
+    const settings = await Settings.updateSingleton(req.body);
     res.send(settings);
   } catch (e) {
     res.status(400).send({ error: e.message });

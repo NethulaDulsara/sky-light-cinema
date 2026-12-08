@@ -1,6 +1,7 @@
 const express = require('express');
 const auth = require('../middlewares/auth');
 const upload = require('../utils/multer');
+const { uploadToSupabase } = require('../utils/storage');
 const Movie = require('../models/movie');
 const userModeling = require('../utils/userModeling');
 
@@ -8,12 +9,11 @@ const router = new express.Router();
 
 // Create a movie
 router.post('/movies', auth.enhance, async (req, res) => {
-  const movie = new Movie(req.body);
   try {
-    await movie.save();
+    const movie = await Movie.create(req.body);
     res.status(201).send(movie);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
   }
 });
 
@@ -30,14 +30,14 @@ router.post(
         error.httpStatusCode = 400;
         return next(error);
       }
-      const movie = await Movie.findById(movieId);
-      if (!movie) return res.sendStatus(404);
-      movie.image = `/uploads/movies/${file.filename}`;
-      await movie.save();
-      res.send({ movie, file });
+      const existing = await Movie.findById(movieId);
+      if (!existing) return res.sendStatus(404);
+      const uploaded = await uploadToSupabase('movies', file);
+      const movie = await Movie.updateById(movieId, { image: uploaded.url });
+      res.send({ movie, file: { filename: uploaded.path, path: uploaded.url } });
     } catch (e) {
       console.log(e);
-      res.status(400).send(e);
+      res.status(400).send({ error: e.message || e });
     }
   }
 );
@@ -47,33 +47,37 @@ router.post(
 router.get('/movies', async (req, res) => {
   try {
     const { search, genre, language } = req.query;
-    const query = {};
-    if (search) query.title = { $regex: search, $options: 'i' };
-    if (genre) query.genre = { $regex: genre, $options: 'i' };
-    if (language) query.language = { $regex: `^${language}$`, $options: 'i' };
-    const movies = await Movie.find(query);
+    const movies = await Movie.findAll({ search, genre, language });
     res.send(movies);
   } catch (e) {
-    res.status(400).send(e);
+    res.status(400).send({ error: e.message || e });
+  }
+});
+
+// Movies User modeling (Get Movies Suggestions)
+router.get('/movies/usermodeling/:username', async (req, res) => {
+  const { username } = req.params;
+  try {
+    const moviesUserModeled = await userModeling.moviesUserModeling(username);
+    res.send(moviesUserModeled);
+  } catch (e) {
+    res.status(400).send({ error: e.message || e });
   }
 });
 
 // Get movie by id
 router.get('/movies/:id', async (req, res) => {
-  const _id = req.params.id;
-
   try {
-    const movie = await Movie.findById(_id);
+    const movie = await Movie.findById(req.params.id);
     if (!movie) return res.sendStatus(404);
     return res.send(movie);
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
 // Update movie by id
 router.put('/movies/:id', auth.enhance, async (req, res) => {
-  const _id = req.params.id;
   const updates = Object.keys(req.body);
   const allowedUpdates = [
     'title',
@@ -93,39 +97,25 @@ router.put('/movies/:id', auth.enhance, async (req, res) => {
     'backdropImage',
     'gallery',
   ];
-  const isValidOperation = updates.every((update) => allowedUpdates.includes(update));
+  const isValidOperation = updates.every(update => allowedUpdates.includes(update));
 
   if (!isValidOperation) return res.status(400).send({ error: 'Invalid updates!' });
 
   try {
-    const movie = await Movie.findById(_id);
-    updates.forEach((update) => (movie[update] = req.body[update]));
-    await movie.save();
+    const movie = await Movie.updateById(req.params.id, req.body);
     return !movie ? res.sendStatus(404) : res.send(movie);
   } catch (e) {
-    return res.status(400).send(e);
+    return res.status(400).send({ error: e.message || e });
   }
 });
 
 // Delete movie by id
 router.delete('/movies/:id', auth.enhance, async (req, res) => {
-  const _id = req.params.id;
   try {
-    const movie = await Movie.findByIdAndDelete(_id);
+    const movie = await Movie.deleteById(req.params.id);
     return !movie ? res.sendStatus(404) : res.send(movie);
   } catch (e) {
     return res.sendStatus(400);
-  }
-});
-
-// Movies User modeling (Get Movies Suggestions)
-router.get('/movies/usermodeling/:username', async (req, res) => {
-  const { username } = req.params;
-  try {
-    const cinemasUserModeled = await userModeling.moviesUserModeling(username);
-    res.send(cinemasUserModeled);
-  } catch (e) {
-    res.status(400).send(e);
   }
 });
 
