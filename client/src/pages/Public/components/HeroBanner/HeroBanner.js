@@ -7,7 +7,7 @@ import useStyles from './styles';
 
 const buildBackdrop = image => {
   let url = '';
-  if (image && image.startsWith('/uploads')) url = `http://localhost:8080${image}`;
+  if (image && image.startsWith('/uploads')) url = image;
   else if (image) url = image;
   if (!url) return `url("${POSTER_PLACEHOLDER}")`;
   return `url("${encodeURI(url)}"), url("${POSTER_PLACEHOLDER}")`;

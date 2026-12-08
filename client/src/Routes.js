@@ -41,6 +41,7 @@ const TermsConditions = lazy(() => import('./pages/Public/TermsConditions'));
 const Disclaimer = lazy(() => import('./pages/Public/Disclaimer'));
 const BookingPage = lazy(() => import('./pages/Public/BookingPage'));
 const PaymentPage = lazy(() => import('./pages/Public/PaymentPage'));
+const ETicketPage = lazy(() => import('./pages/Public/ETicketPage'));
 const InfoPage = lazy(() => import('./pages/Public/InfoPage'));
 
 const Checkin = lazy(() => import('./pages/Public/Checkin'));
@@ -143,6 +144,13 @@ const Routes = () => {
             layout={PublicLayout}
             layoutProps={{ withFooter: false }}
             component={PaymentPage}
+          />
+          <WithLayoutRoute
+            exact
+            path="/ticket/:reservationId"
+            layout={PublicLayout}
+            layoutProps={{ withFooter: false }}
+            component={ETicketPage}
           />
           <StaffRoute
             exact

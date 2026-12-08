@@ -2,12 +2,14 @@ const express = require('express');
 const crypto = require('crypto');
 const auth = require('../middlewares/auth');
 const Reservation = require('../models/reservation');
+const Movie = require('../models/movie');
 const Cinema = require('../models/cinema');
 const Showtime = require('../models/showtime');
 const Settings = require('../models/settings');
 const SeatLock = require('../models/seatLock');
 const userModeling = require('../utils/userModeling');
 const generateQR = require('../utils/generateQRCode');
+const { sendSMS, buildTicketSmsMessage } = require('../utils/sms');
 const { calculatePrice } = require('../utils/pricing');
 const { isRefundEligible } = require('../utils/refund');
 const { seatKey, findSeatConflict } = require('../utils/seats');
@@ -215,7 +217,98 @@ router.post('/reservations/payhere/hash', async (req, res) => {
   }
 });
 
-// Mark a reservation paid exactly once: confirm seats + decrement availability.
+const formatSeatLabels = (seats, cinema) => {
+  const rows = Array.isArray(cinema && cinema.seats) ? cinema.seats.length : 0;
+  return (Array.isArray(seats) ? seats : []).map(coord => {
+    if (!Array.isArray(coord) || coord.length < 2) return String(coord);
+    const [r, c] = coord;
+    if (rows > 0) {
+      return `${String.fromCharCode(65 + Math.max(0, rows - 1 - r))}${c + 1}`;
+    }
+    return `R${r + 1}C${c + 1}`;
+  });
+};
+
+const buildTicketPayload = async reservation => {
+  const movieId =
+    reservation.movieId && typeof reservation.movieId === 'object'
+      ? reservation.movieId._id
+      : reservation.movieId;
+  const cinemaId =
+    reservation.cinemaId && typeof reservation.cinemaId === 'object'
+      ? reservation.cinemaId._id
+      : reservation.cinemaId;
+
+  const [movie, cinema, qrCode] = await Promise.all([
+    movieId ? Movie.findById(movieId) : null,
+    cinemaId ? Cinema.findById(cinemaId) : null,
+    generateQR(`${CLIENT_URL}/#/checkin/${reservation._id}`),
+  ]);
+
+  const seatLabels = formatSeatLabels(reservation.seats, cinema);
+  const bookingRef = String(reservation._id).slice(0, 8).toUpperCase();
+  const ticketUrl = `${CLIENT_URL}/#/ticket/${reservation._id}`;
+
+  return {
+    reservation,
+    movie: movie
+      ? {
+          _id: movie._id,
+          title: movie.title,
+          image: movie.image,
+          language: movie.language,
+          genre: movie.genre,
+          duration: movie.duration,
+        }
+      : null,
+    cinema: cinema
+      ? {
+          _id: cinema._id,
+          name: cinema.name,
+          city: cinema.city,
+        }
+      : null,
+    seatLabels,
+    bookingRef,
+    qrCode,
+    ticketUrl,
+  };
+};
+
+const sendTicketConfirmationSms = async reservation => {
+  try {
+    const movieId =
+      reservation.movieId && typeof reservation.movieId === 'object'
+        ? reservation.movieId._id
+        : reservation.movieId;
+    const cinemaId =
+      reservation.cinemaId && typeof reservation.cinemaId === 'object'
+        ? reservation.cinemaId._id
+        : reservation.cinemaId;
+    const [movie, cinema] = await Promise.all([
+      movieId ? Movie.findById(movieId) : null,
+      cinemaId ? Cinema.findById(cinemaId) : null,
+    ]);
+    const seatLabels = formatSeatLabels(reservation.seats, cinema);
+    const bookingRef = String(reservation._id).slice(0, 8).toUpperCase();
+    const ticketUrl = `${CLIENT_URL}/#/ticket/${reservation._id}`;
+    const message = buildTicketSmsMessage({
+      movieTitle: movie && movie.title,
+      cinemaName: cinema && cinema.name,
+      date: reservation.date,
+      startAt: reservation.startAt,
+      seatLabels,
+      bookingRef,
+      ticketUrl,
+    });
+    return await sendSMS({ to: reservation.phone, message });
+  } catch (err) {
+    console.error('Failed to send ticket confirmation SMS:', err.message);
+    return { sent: false, error: err.message };
+  }
+};
+
+// Mark a reservation paid exactly once: confirm seats + decrement availability + send SMS.
 const confirmPaid = async (reservation, paymentId, extraUpdates = {}) => {
   if (reservation.paymentStatus === 'paid') return reservation;
 
@@ -232,6 +325,10 @@ const confirmPaid = async (reservation, paymentId, extraUpdates = {}) => {
     const far = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
     await SeatLock.extendExpiryBySession(`res:${reservation._id}`, far);
   }
+
+  // Send SMS confirmation with the E-Ticket link (non-blocking failure).
+  await sendTicketConfirmationSms(updated);
+
   return updated;
 };
 
@@ -279,11 +376,17 @@ router.post('/reservations/payhere/notify', async (req, res) => {
 });
 
 // --- Client-side verification fallback ---------------------------------------
+// In development/sandbox (localhost), PayHere cannot reach notify_url, so the
+// client calls this from onCompleted. In production (NODE_ENV=production),
+// payments are ONLY confirmed via the MD5-signed /reservations/payhere/notify
+// webhook so clients cannot forge payment confirmation.
 router.post('/reservations/:id/verify', async (req, res) => {
   try {
     let reservation = await Reservation.findById(req.params.id);
     if (!reservation) return res.sendStatus(404);
-    if (reservation.paymentStatus === 'pending') {
+    const allowClientConfirm =
+      process.env.NODE_ENV !== 'production' || process.env.PAYHERE_SANDBOX === 'true';
+    if (allowClientConfirm && reservation.paymentStatus === 'pending') {
       reservation = await confirmPaid(reservation, req.body.paymentId);
     }
     res.send(reservation);
@@ -549,6 +652,18 @@ router.get('/reservations/usermodeling/:username', async (req, res) => {
   }
 });
 
+// --- Public E-Ticket payload (reservation + movie + cinema + seat labels + QR) ---
+router.get('/reservations/:id/ticket', async (req, res) => {
+  try {
+    const reservation = await Reservation.findById(req.params.id);
+    if (!reservation) return res.sendStatus(404);
+    const payload = await buildTicketPayload(reservation);
+    return res.send(payload);
+  } catch (e) {
+    return res.status(400).send({ error: e.message || e });
+  }
+});
+
 // --- Get reservation by id ----------------------------------------------------
 router.get('/reservations/:id', async (req, res) => {
   try {
@@ -559,8 +674,8 @@ router.get('/reservations/:id', async (req, res) => {
   }
 });
 
-// --- Check in a reservation (staff) ------------------------------------------
-router.patch('/reservations/:id/checkin', auth.simple, async (req, res) => {
+// --- Check in a reservation (staff only) -------------------------------------
+router.patch('/reservations/:id/checkin', auth.staff, async (req, res) => {
   try {
     const reservation = await Reservation.updateById(req.params.id, { checkin: true });
     if (!reservation) return res.sendStatus(404);
@@ -570,26 +685,35 @@ router.patch('/reservations/:id/checkin', auth.simple, async (req, res) => {
   }
 });
 
-// --- Update reservation (guest contact details, etc.) ------------------------
-router.patch('/reservations/:id', async (req, res) => {
+// --- Update reservation (guest contact details; staff can edit all fields) ---
+router.patch('/reservations/:id', auth.optional, async (req, res) => {
   const updates = Object.keys(req.body);
-  const allowedUpdates = [
-    'date',
-    'startAt',
-    'seats',
-    'ticketPrice',
-    'total',
-    'username',
-    'email',
-    'phone',
-    'checkin',
-  ];
+  const isStaff =
+    req.user && ['cashier', 'admin', 'superadmin'].includes(req.user.role);
+  const allowedUpdates = isStaff
+    ? [
+        'date',
+        'startAt',
+        'seats',
+        'ticketPrice',
+        'total',
+        'username',
+        'email',
+        'phone',
+        'checkin',
+      ]
+    : ['username', 'email', 'phone'];
   const isValidOperation = updates.every(update => allowedUpdates.includes(update));
   if (!isValidOperation) return res.status(400).send({ error: 'Invalid updates!' });
 
   try {
+    const existing = await Reservation.findById(req.params.id);
+    if (!existing) return res.sendStatus(404);
+    // Non-staff can only update contact details while the reservation is still pending.
+    if (!isStaff && existing.paymentStatus !== 'pending') {
+      return res.status(403).send({ error: 'Cannot modify a finalized reservation.' });
+    }
     const reservation = await Reservation.updateById(req.params.id, req.body);
-    if (!reservation) return res.sendStatus(404);
     return res.send(reservation);
   } catch (e) {
     return res.status(400).send({ error: e.message || e });

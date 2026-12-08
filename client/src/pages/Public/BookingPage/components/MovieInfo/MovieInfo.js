@@ -63,7 +63,7 @@ export default function MovieInfo(props) {
 
   let rawImageUrl = '';
   if (movie.image && movie.image.startsWith('/uploads')) {
-    rawImageUrl = `http://localhost:8080${movie.image}`;
+    rawImageUrl = movie.image;
   } else if (movie.image) {
     rawImageUrl = movie.image;
   } else if (movie.title && images[movie.title.toLowerCase()]) {

@@ -1,8 +1,10 @@
 import React from 'react';
 import { connect } from 'react-redux';
+import { Link } from 'react-router-dom';
 import PropTypes from 'prop-types';
 import { makeStyles } from '@material-ui/core/styles';
 import { Button, Chip } from '@material-ui/core';
+import ArrowBackIcon from '@material-ui/icons/ArrowBack';
 import ExitToAppIcon from '@material-ui/icons/ExitToApp';
 import { logout } from '../../store/actions';
 import { history } from '../../utils';
@@ -49,6 +51,20 @@ const useStyles = makeStyles(theme => ({
     color: '#00C6FF'
   },
   right: { display: 'flex', alignItems: 'center', gap: theme.spacing(2) },
+  backBtn: {
+    color: '#e2e8f0',
+    textTransform: 'none',
+    fontWeight: 600,
+    borderRadius: 10,
+    padding: theme.spacing(0.75, 1.75),
+    border: '1px solid rgba(255,255,255,0.14)',
+    background: 'rgba(255,255,255,0.04)',
+    '&:hover': {
+      color: '#fff',
+      background: 'rgba(255,255,255,0.1)',
+      borderColor: 'rgba(0,198,255,0.45)'
+    }
+  },
   cashierChip: {
     background: 'rgba(0,198,255,0.12)',
     color: '#9bdcff',
@@ -72,6 +88,9 @@ function POSLayout({ children, user, logout }) {
     history.push('/login');
   };
 
+  const isAdmin =
+    user && (user.role === 'admin' || user.role === 'superadmin');
+
   const roleLabel =
     user && user.role === 'cashier'
       ? 'Cashier'
@@ -90,6 +109,15 @@ function POSLayout({ children, user, logout }) {
           </div>
         </div>
         <div className={classes.right}>
+          {isAdmin && (
+            <Button
+              className={classes.backBtn}
+              component={Link}
+              to="/admin/dashboard"
+              startIcon={<ArrowBackIcon />}>
+              Back to Dashboard
+            </Button>
+          )}
           <Chip
             className={classes.cashierChip}
             label={`${roleLabel}: ${user ? user.name : ''}`}

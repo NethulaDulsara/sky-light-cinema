@@ -324,8 +324,7 @@ class PaymentPage extends Component {
 
   handlePayment = async () => {
     const { formData, agreedToTerms } = this.state;
-    const { match, updateReservation, setAlert, history, location, user } = this.props;
-    const successRedirect = user ? '/mydashboard' : '/';
+    const { match, updateReservation, setAlert, history, location } = this.props;
     
     if (!formData.name || !formData.email || !formData.mobile) {
       return setAlert('Please fill in all details', 'error', 3000);
@@ -335,6 +334,7 @@ class PaymentPage extends Component {
     }
 
     const reservationId = match.params.reservationId;
+    const successRedirect = `/ticket/${reservationId}`;
     
     // 1. Update reservation with guest details first
     const result = await updateReservation({
@@ -362,16 +362,19 @@ class PaymentPage extends Component {
       const data = await response.json();
 
       // 3. Setup PayHere object
+      const isSandbox =
+        process.env.NODE_ENV !== 'production' ||
+        process.env.REACT_APP_PAYHERE_SANDBOX === 'true';
       const payment = {
-        sandbox: true,
+        sandbox: isSandbox,
         merchant_id: data.merchant_id,
         return_url: window.location.origin,
         cancel_url: window.location.origin,
-        notify_url: 'http://localhost:8080/reservations/payhere/notify', // Localhost won't receive webhooks from outside, but works for frontend flow
+        notify_url: `${window.location.origin}/reservations/payhere/notify`,
         order_id: reservationId,
         items: 'Movie Tickets',
-        amount: parseFloat(totalPrice).toFixed(2),
-        currency: 'LKR',
+        amount: data.amount || parseFloat(totalPrice).toFixed(2),
+        currency: data.currency || 'LKR',
         hash: data.hash,
         first_name: formData.name.split(' ')[0] || 'Guest',
         last_name: formData.name.split(' ').slice(1).join(' ') || 'User',
@@ -383,7 +386,9 @@ class PaymentPage extends Component {
       };
 
       // 4. Handle Callbacks
+      const self = this;
       window.payhere.onCompleted = async function onCompleted(orderId) {
+        if (self.timer) clearInterval(self.timer);
         // PayHere cannot reach a localhost notify_url, so confirm server-side here.
         try {
           await fetch(`/reservations/${reservationId}/verify`, {
@@ -394,7 +399,7 @@ class PaymentPage extends Component {
         } catch (err) {
           /* the webhook will reconcile in a real deployment */
         }
-        setAlert('Payment Successful & Booking Confirmed!', 'success', 5000);
+        setAlert('Payment Successful! Opening your E-Ticket...', 'success', 4000);
         history.push(successRedirect);
       };
 

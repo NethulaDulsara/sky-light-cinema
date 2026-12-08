@@ -1,15 +1,14 @@
 const nodemailer = require('nodemailer');
 
+// Use port 465 (SMTPS) by default — port 25 is blocked on Namecheap Shared Hosting.
+const smtpPort = Number(process.env.SMTP_PORT) || 465;
 const transporter = nodemailer.createTransport({
-  service: 'gmail', //smtp.gmail.com  //in place of service use host...
-  secure: false, //true
-  port: 25, //465
+  host: process.env.SMTP_HOST || 'smtp.gmail.com',
+  port: smtpPort,
+  secure: smtpPort === 465,
   auth: {
     user: process.env.GMAIL_USER,
     pass: process.env.GMAIL_PASSWORD,
-  },
-  tls: {
-    rejectUnauthorized: false,
   },
 });
 
