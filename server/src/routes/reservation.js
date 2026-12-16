@@ -12,7 +12,7 @@ const generateQR = require('../utils/generateQRCode');
 const { sendSMS, buildTicketSmsMessage } = require('../utils/sms');
 const { calculatePrice } = require('../utils/pricing');
 const { isRefundEligible } = require('../utils/refund');
-const { seatKey, findSeatConflict } = require('../utils/seats');
+const { seatKey, findSeatConflict, formatSeatLabels } = require('../utils/seats');
 const {
   PAYHERE_MERCHANT_ID,
   PAYHERE_SECRET,
@@ -216,18 +216,6 @@ router.post('/reservations/payhere/hash', async (req, res) => {
     res.status(400).send({ error: e.message });
   }
 });
-
-const formatSeatLabels = (seats, cinema) => {
-  const rows = Array.isArray(cinema && cinema.seats) ? cinema.seats.length : 0;
-  return (Array.isArray(seats) ? seats : []).map(coord => {
-    if (!Array.isArray(coord) || coord.length < 2) return String(coord);
-    const [r, c] = coord;
-    if (rows > 0) {
-      return `${String.fromCharCode(65 + Math.max(0, rows - 1 - r))}${c + 1}`;
-    }
-    return `R${r + 1}C${c + 1}`;
-  });
-};
 
 const buildTicketPayload = async reservation => {
   const movieId =

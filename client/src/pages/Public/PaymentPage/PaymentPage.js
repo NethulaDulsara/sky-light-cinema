@@ -7,6 +7,7 @@ import AccessTimeIcon from '@material-ui/icons/AccessTime';
 import { Redirect } from 'react-router-dom';
 import { setAlert } from '../../../store/actions/alert';
 import { updateReservation } from '../../../store/actions/reservations';
+import { formatSeatCoords } from '../../../utils/seatLayout';
 
 const MastercardLogo = () => (
   <svg width="36" height="24" viewBox="0 0 36 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -451,14 +452,8 @@ class PaymentPage extends Component {
     };
 
     const getSeatLabels = () => {
-      // seats is an array of [row, col] coords
-      // We need to convert them to e.g. A1, B2
       if (!seats || !seats.length) return '';
-      // Assume cinema has a certain number of rows. Since we don't have total rows easily here,
-      // we just show the raw numbers or a generic label.
-      // In BookingSeats, rowLabel is String.fromCharCode(65 + seats.length - 1 - indexRow)
-      // Since we don't have seats.length here, let's just show indices.
-      return seats.map(s => `R${s[0]+1}C${s[1]+1}`).join(', ');
+      return formatSeatCoords(seats).join(', ');
     };
 
     return (

@@ -1,6 +1,12 @@
-import React from 'react';
+import React, { Fragment } from 'react';
 import PropTypes from 'prop-types';
-import { makeStyles, Typography, Button } from '@material-ui/core';
+import { makeStyles, Button } from '@material-ui/core';
+import {
+  SEAT_LAYOUT,
+  AISLE_AFTER_COLS,
+  createDefaultSeatMatrix,
+  getSeatLabel
+} from '../../utils/seatLayout';
 
 const useStyles = makeStyles(theme => ({
   wrap: { marginTop: theme.spacing(1) },
@@ -27,10 +33,24 @@ const useStyles = makeStyles(theme => ({
     textTransform: 'none',
     whiteSpace: 'nowrap'
   },
+  seatSpacer: {
+    width: 26,
+    height: 26,
+    margin: 2,
+    flexShrink: 0,
+    visibility: 'hidden',
+    display: 'inline-block'
+  },
+  aisle: {
+    width: 18,
+    flexShrink: 0,
+    display: 'inline-block'
+  },
   seat: {
     width: 26,
     height: 26,
     margin: 2,
+    flexShrink: 0,
     borderRadius: 5,
     fontSize: 9,
     fontWeight: 600,
@@ -55,18 +75,18 @@ const useStyles = makeStyles(theme => ({
 function SeatFreezePicker({ seats, value, onChange }) {
   const classes = useStyles();
   const frozen = new Set(value || []);
-  const rows = Array.isArray(seats) ? seats.length : 0;
-
-  if (!rows) {
-    return (
-      <Typography style={{ color: '#94a3b8' }}>
-        This hall has no seat layout yet, so there's nothing to freeze.
-      </Typography>
-    );
-  }
+  const effectiveSeats =
+    Array.isArray(seats) && seats.length > 0 ? seats : createDefaultSeatMatrix();
+  const rows = effectiveSeats.length;
+  const isDefaultHallLayout =
+    rows === SEAT_LAYOUT.length &&
+    Array.isArray(effectiveSeats[0]) &&
+    effectiveSeats[0].length === SEAT_LAYOUT[0].seats.length;
 
   const keysOfRow = r =>
-    (Array.isArray(seats[r]) ? seats[r] : []).map((_, c) => `${r}-${c}`);
+    (Array.isArray(effectiveSeats[r]) ? effectiveSeats[r] : [])
+      .map((val, c) => (val === -1 ? null : `${r}-${c}`))
+      .filter(Boolean);
 
   const emit = set => onChange(Array.from(set));
 
@@ -103,8 +123,10 @@ function SeatFreezePicker({ seats, value, onChange }) {
       </div>
 
       <div className={classes.grid}>
-        {seats.map((seatRow, r) => {
-          const rowLabel = String.fromCharCode(65 + rows - 1 - r);
+        {effectiveSeats.map((seatRow, r) => {
+          const rowLabel = isDefaultHallLayout
+            ? SEAT_LAYOUT[r].rowLabel
+            : String.fromCharCode(65 + rows - 1 - r);
           return (
             <div className={classes.row} key={r}>
               <span className={classes.rowLabel}>{rowLabel}</span>
@@ -114,20 +136,29 @@ function SeatFreezePicker({ seats, value, onChange }) {
                 onClick={() => toggleRow(r)}>
                 {rowAllFrozen(r) ? 'Unfreeze' : 'Freeze'} row
               </Button>
-              {(Array.isArray(seatRow) ? seatRow : []).map((_, c) => {
+              {(Array.isArray(seatRow) ? seatRow : []).map((val, c) => {
                 const key = `${r}-${c}`;
                 const isFrozen = frozen.has(key);
+                const label = getSeatLabel(r, c, effectiveSeats);
+                const isSpacer = val === -1 || (isDefaultHallLayout && !SEAT_LAYOUT[r].seats[c]);
                 return (
-                  <button
-                    type="button"
-                    key={key}
-                    className={`${classes.seat} ${isFrozen ? classes.frozen : ''}`}
-                    onClick={() => toggleSeat(key)}
-                    aria-pressed={isFrozen}
-                    aria-label={`Seat ${rowLabel}${c + 1} ${isFrozen ? 'frozen' : 'available'}`}>
-                    {rowLabel}
-                    {c + 1}
-                  </button>
+                  <Fragment key={key}>
+                    {isSpacer ? (
+                      <span className={classes.seatSpacer} aria-hidden="true" />
+                    ) : (
+                      <button
+                        type="button"
+                        className={`${classes.seat} ${isFrozen ? classes.frozen : ''}`}
+                        onClick={() => toggleSeat(key)}
+                        aria-pressed={isFrozen}
+                        aria-label={`Seat ${label} ${isFrozen ? 'frozen' : 'available'}`}>
+                        {label}
+                      </button>
+                    )}
+                    {isDefaultHallLayout && AISLE_AFTER_COLS.includes(c) && (
+                      <span className={classes.aisle} aria-hidden="true" />
+                    )}
+                  </Fragment>
                 );
               })}
             </div>

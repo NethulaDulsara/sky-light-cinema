@@ -25,6 +25,7 @@ import {
 } from '../../../store/actions';
 import { ResponsiveDialog } from '../../../components';
 import { getSessionId } from '../../../utils';
+import { createDefaultSeatMatrix, TOTAL_SEATS } from '../../../utils/seatLayout';
 import LoginForm from '../Login/components/LoginForm';
 import styles from './styles';
 import MovieInfo from './components/MovieInfo/MovieInfo';
@@ -211,8 +212,16 @@ class BookingPage extends Component {
     const { ticketCount } = this.state;
     const seats = this.onGetReservedSeats();
     
-    // If the seat is already occupied or doesn't exist, do nothing
-    if (!seats || !seats[row] || seats[row][seat] === 1) return;
+    // If the seat is occupied, frozen, or an empty layout space, do nothing
+    if (
+      !seats ||
+      !seats[row] ||
+      seats[row][seat] === undefined ||
+      seats[row][seat] === -1 ||
+      seats[row][seat] === 1 ||
+      seats[row][seat] === 4
+    )
+      return;
 
     const currentSelected = selectedSeats || [];
 
@@ -403,9 +412,9 @@ class BookingPage extends Component {
       ? currentCinema.seats.map(row => [...row])
       : [];
 
-    // If cinema has no seats or is not loaded yet, generate a default 10x10 seat map (100 seats)
+    // If cinema has no custom seat matrix, use the real Sky Lights 3D Malabe layout (138 seats)
     if (newSeats.length === 0) {
-      newSeats = Array.from({ length: 10 }, () => Array(10).fill(0));
+      newSeats = createDefaultSeatMatrix();
     }
 
     // Mark seats that are booked or held by other sessions (scoped to THIS
@@ -415,7 +424,11 @@ class BookingPage extends Component {
     if (takenSeats && takenSeats.length) {
       takenSeats.forEach(key => {
         const [row, seat] = key.split('-').map(Number);
-        if (newSeats[row] && newSeats[row][seat] !== undefined) {
+        if (
+          newSeats[row] &&
+          newSeats[row][seat] !== undefined &&
+          newSeats[row][seat] !== -1
+        ) {
           newSeats[row][seat] = 1;
         }
       });
@@ -429,7 +442,12 @@ class BookingPage extends Component {
     ];
     frozen.forEach(key => {
       const [row, seat] = key.split('-').map(Number);
-      if (newSeats[row] && newSeats[row][seat] !== undefined && newSeats[row][seat] !== 1) {
+      if (
+        newSeats[row] &&
+        newSeats[row][seat] !== undefined &&
+        newSeats[row][seat] !== -1 &&
+        newSeats[row][seat] !== 1
+      ) {
         newSeats[row][seat] = 4;
       }
     });
@@ -481,13 +499,13 @@ class BookingPage extends Component {
         let seatNum = Number(seat);
 
         if (
-          !seats[i][seatNum] &&
-          seatNum + (numberOfTickets - 1) <= seats[i].length
+          seats[i][seatNum] === 0 &&
+          seatNum + (numberOfTickets - 1) < seats[i].length
         ) {
           let statusAvailability = [];
           for (let y = 1; y < numberOfTickets; y++) {
             //check the next seat if available
-            if (!seats[i][seatNum + y]) {
+            if (seats[i][seatNum + y] === 0) {
               statusAvailability.push(true);
             } else {
               statusAvailability.push(false);
@@ -616,7 +634,11 @@ class BookingPage extends Component {
       selectedSeats.forEach(seatCoord => {
         if (Array.isArray(seatCoord) && seatCoord.length >= 2) {
           const [row, seat] = seatCoord;
-          if (seats[row] && seats[row][seat] !== undefined) {
+          if (
+            seats[row] &&
+            seats[row][seat] !== undefined &&
+            seats[row][seat] !== -1
+          ) {
             seats[row][seat] = 2; // 2 = Selected
           }
         }
@@ -667,7 +689,7 @@ class BookingPage extends Component {
                 <BookingCheckout
                   user={user}
                   ticketPrice={currentCinema.ticketPrice || 1500}
-                  seatsAvailable={currentCinema.seatsAvailable || 100}
+                  seatsAvailable={currentCinema.seatsAvailable || TOTAL_SEATS}
                   selectedSeats={selectedSeats ? selectedSeats.length : 0}
                   ticketCount={ticketCount}
                   onHideSeatSelection={this.onHideSeatSelection}
