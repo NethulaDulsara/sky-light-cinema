@@ -19,6 +19,11 @@ import PrintIcon from '@material-ui/icons/PrintOutlined';
 import AddIcon from '@material-ui/icons/AddRounded';
 
 import BookingSeats from '../../Public/BookingPage/components/BookingSeats/BookingSeats';
+import {
+  createDefaultSeatMatrix,
+  getSeatLabel,
+  formatSeatCoords
+} from '../../../utils/seatLayout';
 import CashPaymentDialog from './CashPaymentDialog';
 import POSReceipt from './POSReceipt';
 import {
@@ -321,8 +326,7 @@ const useStyles = makeStyles(theme => ({
 
 const money = n => `LKR ${Number(n || 0).toFixed(2)}`;
 const isMalabe = c => c && c.name && c.name.toLowerCase().includes('malabe');
-const labelsFor = (seats, rows = 10) =>
-  (seats || []).map(([r, c]) => `${String.fromCharCode(65 + Math.max(0, (rows || 10) - 1 - r))}${c + 1}`);
+const labelsFor = (seats, cinemaSeats) => formatSeatCoords(seats, cinemaSeats);
 const refOf = id => String(id || '').slice(-8).toUpperCase();
 
 function POSNewSale(props) {
@@ -459,11 +463,11 @@ function POSNewSale(props) {
       currentCinema && currentCinema.seats && currentCinema.seats.length
         ? currentCinema.seats.map(r => [...r])
         : [];
-    if (!m.length) m = Array.from({ length: 10 }, () => Array(10).fill(0));
+    if (!m.length) m = createDefaultSeatMatrix();
 
     taken.forEach(key => {
       const [r, c] = key.split('-').map(Number);
-      if (m[r] && m[r][c] !== undefined) m[r][c] = 1;
+      if (m[r] && m[r][c] !== undefined && m[r][c] !== -1) m[r][c] = 1;
     });
     const frozen = [
       ...((currentCinema && currentCinema.frozenSeats) || []),
@@ -471,16 +475,16 @@ function POSNewSale(props) {
     ];
     frozen.forEach(key => {
       const [r, c] = key.split('-').map(Number);
-      if (m[r] && m[r][c] !== undefined && m[r][c] !== 1) m[r][c] = 4;
+      if (m[r] && m[r][c] !== undefined && m[r][c] !== -1 && m[r][c] !== 1) m[r][c] = 4;
     });
     selectedSeats.forEach(([r, c]) => {
-      if (m[r] && m[r][c] !== undefined && m[r][c] !== 1 && m[r][c] !== 4) m[r][c] = 2;
+      if (m[r] && m[r][c] !== undefined && m[r][c] !== -1 && m[r][c] !== 1 && m[r][c] !== 4)
+        m[r][c] = 2;
     });
     return m;
   }, [currentCinema, showtime, taken, selectedSeats]);
 
-  const rows = seatMatrix.length;
-  const seatLabel = ([r, c]) => `${String.fromCharCode(65 + rows - 1 - r)}${c + 1}`;
+  const seatLabel = ([r, c]) => getSeatLabel(r, c, currentCinema && currentCinema.seats);
 
   const onSelectSeat = (row, seat) => {
     setSelectedSeats(prev => {
@@ -546,14 +550,13 @@ function POSNewSale(props) {
     const movieTitle =
       (movies.find(m => String(m._id) === String(r.movieId)) || {}).title || '';
     const cinema = cinemas.find(c => String(c._id) === String(r.cinemaId));
-    const cinemaRows = (cinema && cinema.seats && cinema.seats.length) || 10;
     return {
       cinemaName: cinema ? cinema.name : '',
       movieTitle,
       date: r.date,
       startAt: r.startAt,
       format: r.format,
-      seatLabels: labelsFor(r.seats, cinemaRows),
+      seatLabels: labelsFor(r.seats, cinema && cinema.seats),
       seatCount: Array.isArray(r.seats) ? r.seats.length : 0,
       subtotal: r.subtotal,
       convenienceFee: r.convenienceFee,

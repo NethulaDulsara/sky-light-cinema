@@ -1,8 +1,12 @@
 import React, { Fragment } from 'react';
 import { makeStyles } from '@material-ui/core/styles';
-import { Box, Typography, IconButton, Button } from '@material-ui/core';
 import ArrowBackIosIcon from '@material-ui/icons/ArrowBackIos';
 import CreateIcon from '@material-ui/icons/Create';
+import {
+  SEAT_LAYOUT,
+  AISLE_AFTER_COLS,
+  getSeatLabel
+} from '../../../../../utils/seatLayout';
 
 const useStyles = makeStyles(theme => ({
   topBar: {
@@ -46,34 +50,55 @@ const useStyles = makeStyles(theme => ({
     color: '#9ba0b5'
   },
   seatMapContainer: {
-    padding: theme.spacing(6, 2),
+    padding: theme.spacing(4, 2, 6),
     display: 'flex',
     flexDirection: 'column',
-    alignItems: 'center'
+    alignItems: 'center',
+    overflowX: 'auto',
+    width: '100%'
+  },
+  seatMapInner: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    minWidth: 'fit-content'
   },
   row: {
     display: 'flex',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: theme.spacing(1),
-    width: '100%'
+    marginBottom: theme.spacing(0.85)
   },
   rowLabel: {
-    color: '#fff',
-    fontWeight: 600,
-    width: '40px',
+    color: 'rgba(255,255,255,0.65)',
+    fontWeight: 700,
+    width: '28px',
+    flexShrink: 0,
     textAlign: 'center',
     fontSize: '12px'
   },
+  aisle: {
+    width: '26px',
+    flexShrink: 0
+  },
+  seatSpacer: {
+    width: '32px',
+    height: '32px',
+    margin: '0 3px',
+    flexShrink: 0,
+    visibility: 'hidden',
+    pointerEvents: 'none'
+  },
   seat: {
     cursor: 'pointer',
-    borderRadius: '7px',
-    padding: '6px',
-    margin: '0 4px',
+    borderRadius: '6px',
+    padding: '2px',
+    margin: '0 3px',
     fontSize: '10px',
     fontWeight: 600,
     width: '32px',
     height: '32px',
+    flexShrink: 0,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -112,27 +137,28 @@ const useStyles = makeStyles(theme => ({
     cursor: 'not-allowed'
   },
   screenGraphic: {
-    marginTop: theme.spacing(10),
-    width: '80%',
-    maxWidth: '800px',
-    height: '40px',
-    borderBottom: '6px solid #f6b83f',
-    borderRadius: '50%',
+    marginBottom: theme.spacing(4),
+    width: '100%',
+    maxWidth: '860px',
+    padding: '10px 24px',
+    borderTop: '4px solid #f6b83f',
+    borderRadius: '50% 50% 0 0 / 18px 18px 0 0',
+    background: 'linear-gradient(to bottom, rgba(246,184,63,0.18), rgba(246,184,63,0.02))',
     textAlign: 'center',
     color: '#fff',
     fontWeight: 800,
     fontSize: '14px',
-    lineHeight: '60px',
+    letterSpacing: '4px',
     position: 'relative',
-    boxShadow: '0 10px 20px rgba(0,0,0,0.5)'
+    boxShadow: '0 -6px 20px rgba(246,184,63,0.18)'
   },
   screenOverlay: {
     position: 'absolute',
-    bottom: '-12px',
+    top: '-4px',
     left: '0',
     width: '100%',
-    height: '10px',
-    background: 'linear-gradient(to right, transparent, rgba(255,255,255,0.2), transparent)'
+    height: '6px',
+    background: 'linear-gradient(to right, transparent, rgba(255,255,255,0.35), transparent)'
   }
 }));
 
@@ -156,14 +182,28 @@ export default function BookingSeats(props) {
     }
   };
 
+  const isDefaultHallLayout =
+    seats.length === SEAT_LAYOUT.length &&
+    Array.isArray(seats[0]) &&
+    seats[0].length === SEAT_LAYOUT[0].seats.length;
+
   // Accessible seat button: keyboard operable, labelled by seat + state.
-  const renderSeat = (seat, indexRow, realIndex, rowLabel, keyPrefix) => {
+  const renderSeat = (seat, indexRow, realIndex, seatText, keyPrefix) => {
+    if (seat === -1 || seatText == null) {
+      return (
+        <div
+          key={`${keyPrefix}-empty-${realIndex}`}
+          className={classes.seatSpacer}
+          aria-hidden="true"
+        />
+      );
+    }
     const occupied = seat === 1;
     const frozen = seat === 4;
     const blocked = occupied || frozen;
     const selected = seat === 2 || seat === 3;
-    const label = `Seat ${rowLabel}${realIndex + 1}, ${
-      frozen ? 'unavailable' : occupied ? 'unavailable' : selected ? 'selected' : 'available'
+    const label = `Seat ${seatText}, ${
+      frozen ? 'unavailable' : occupied ? 'occupied' : selected ? 'selected' : 'available'
     }`;
     const activate = () => {
       if (!blocked) onSelectSeat(indexRow, realIndex);
@@ -185,7 +225,7 @@ export default function BookingSeats(props) {
         }}
         className={`${classes.seat} ${getSeatClass(seat)}`}
       >
-        {rowLabel}{realIndex + 1}
+        {seatText}
       </div>
     );
   };
@@ -225,31 +265,74 @@ export default function BookingSeats(props) {
         className={classes.seatMapContainer}
         role="group"
         aria-label="Seat selection. Use Tab to move between seats and Enter or Space to select.">
-        {seats.length > 0 &&
-          seats.map((seatRows, indexRow) => {
-            const rowLabel = String.fromCharCode(65 + seats.length - 1 - indexRow);
-            const half = Math.ceil(seatRows.length / 2);
-            return (
-              <div key={indexRow} className={classes.row} role="row">
-                <div className={classes.rowLabel} aria-hidden="true">{rowLabel}</div>
-                <div style={{ display: 'flex', paddingRight: '20px' }}>
-                  {seatRows
-                    .slice(0, half)
-                    .map((seat, index) => renderSeat(seat, indexRow, index, rowLabel, 'seat-left'))}
-                </div>
-                <div style={{ display: 'flex', paddingLeft: '20px' }}>
-                  {seatRows.slice(half).map((seat, index) =>
-                    renderSeat(seat, indexRow, half + index, rowLabel, 'seat-right')
-                  )}
-                </div>
-                <div className={classes.rowLabel} aria-hidden="true">{rowLabel}</div>
-              </div>
-            );
-          })}
+        <div className={classes.seatMapInner}>
+          <div className={classes.screenGraphic}>
+            THEATER SCREEN
+            <div className={classes.screenOverlay}></div>
+          </div>
 
-        <div className={classes.screenGraphic}>
-          SCREEN
-          <div className={classes.screenOverlay}></div>
+          {seats.length > 0 &&
+            seats.map((seatRows, indexRow) => {
+              const rowLabel = isDefaultHallLayout
+                ? SEAT_LAYOUT[indexRow].rowLabel
+                : String.fromCharCode(65 + seats.length - 1 - indexRow);
+
+              if (isDefaultHallLayout) {
+                const layoutRow = SEAT_LAYOUT[indexRow].seats;
+                return (
+                  <div key={indexRow} className={classes.row} role="row">
+                    <div className={classes.rowLabel} aria-hidden="true">{rowLabel}</div>
+                    {seatRows.map((seat, colIndex) => (
+                      <Fragment key={`cell-${indexRow}-${colIndex}`}>
+                        {renderSeat(
+                          seat,
+                          indexRow,
+                          colIndex,
+                          layoutRow[colIndex],
+                          `seat-${indexRow}`
+                        )}
+                        {AISLE_AFTER_COLS.includes(colIndex) && (
+                          <div className={classes.aisle} aria-hidden="true" />
+                        )}
+                      </Fragment>
+                    ))}
+                    <div className={classes.rowLabel} aria-hidden="true">{rowLabel}</div>
+                  </div>
+                );
+              }
+
+              const half = Math.ceil(seatRows.length / 2);
+              return (
+                <div key={indexRow} className={classes.row} role="row">
+                  <div className={classes.rowLabel} aria-hidden="true">{rowLabel}</div>
+                  <div style={{ display: 'flex', paddingRight: '20px' }}>
+                    {seatRows
+                      .slice(0, half)
+                      .map((seat, index) =>
+                        renderSeat(
+                          seat,
+                          indexRow,
+                          index,
+                          getSeatLabel(indexRow, index, seats),
+                          'seat-left'
+                        )
+                      )}
+                  </div>
+                  <div style={{ display: 'flex', paddingLeft: '20px' }}>
+                    {seatRows.slice(half).map((seat, index) =>
+                      renderSeat(
+                        seat,
+                        indexRow,
+                        half + index,
+                        getSeatLabel(indexRow, half + index, seats),
+                        'seat-right'
+                      )
+                    )}
+                  </div>
+                  <div className={classes.rowLabel} aria-hidden="true">{rowLabel}</div>
+                </div>
+              );
+            })}
         </div>
       </div>
     </Fragment>
